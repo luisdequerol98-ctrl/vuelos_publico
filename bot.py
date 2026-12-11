@@ -1,4 +1,6 @@
-"""Bot de Telegram del buscador de vuelos. Lo ejecuta GitHub Actions cada 10 minutos (bot.yml).
+"""Bot de Telegram del buscador de vuelos. Lo ejecuta GitHub Actions (bot.yml): pide un arranque
+cada 10 minutos, pero GitHub solo concede unos pocos al día, así que además lo despierta cada
+revisión de precios (revisar.yml).
 
 Cualquiera con el enlace de la página pública puede crear alertas: la página abre el bot con
 la alerta dentro del enlace (/start <código>, ver reglas.codigo_alerta). El bot la da de alta
@@ -190,7 +192,7 @@ def procesar(updates: list[dict], datos: dict, ctx: Contexto) -> tuple[list[tupl
                      f"1. Crea una alerta en {ctx.pagina()}: destino, fechas y el precio que quieres pagar.\n"
                      "2. Al pulsar «Crear alerta en Telegram» vuelves aquí: pulsa Iniciar.\n"
                      "3. Reviso los precios varias veces al día y te escribo cuando encuentre tu precio.\n\n"
-                     "Contesto cada 10 minutos más o menos, no al momento.\nTus alertas: /alertas")
+                     "Miro los mensajes varias veces al día: puedo tardar unas horas en contestar.\nTus alertas: /alertas")
             if mias:
                 texto += f"\n\n{_enlace_txt(ctx, cid)}"
             respuestas.append((cid, texto))

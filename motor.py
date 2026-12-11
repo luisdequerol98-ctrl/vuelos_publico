@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import queue
+import random
 import threading
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -20,7 +21,17 @@ log = logging.getLogger("buscador.motor")
 EXTENSION = 5   # días antes y después de tu rango que también se exploran
 FLEX_ALT = 2    # días de duración de más y de menos que también se exploran
 RT_TOP = 12     # combinaciones que se comprueban como billete de ida y vuelta en Google
-CORTE_GOOGLE = 8   # fallos seguidos (cada uno ya con sus reintentos) tras los que se deja Google
+CORTE_GOOGLE = 8   # fallos seguidos (cada uno ya con su reintento) tras los que se deja descansar a Google
+ESPERA_GOOGLE = (180, 300)   # segundos de ese descanso; si luego vuelve a cortar, se deja para otra revisión
+
+# Cuantas más consultas, más rechaza Google. Dos veces al día se miran todas las fechas; el resto
+# de revisiones son rápidas: solo las fechas más baratas, y lo demás se hereda de la anterior.
+COMPLETAS_DIA = 2
+SEPARACION_COMPLETAS = timedelta(hours=8)
+MEMORIA = timedelta(hours=24)   # antigüedad máxima de un precio heredado
+RAPIDA_FECHAS = 8     # fechas más baratas de cada tramo
+RAPIDA_HUECOS = 8     # fechas sin precio reciente (al azar) que se vuelven a probar
+RAPIDA_RT = 8         # combinaciones que se comprueban como billete de ida y vuelta
 FRANJAS = [("Madrugada", 0, 6), ("Mañana", 6, 12), ("Tarde", 12, 18), ("Noche", 18, 24)]
 DIAS_SEMANA = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 
@@ -270,7 +281,7 @@ def analisis_horario(alerta_id: int) -> dict:
     filas = db.q(
         "SELECT r.id AS rev, r.inicio, t.fuente, t.tramo, t.fecha, IFNULL(t.fecha_vuelta,'') AS fv, "
         "MIN(t.precio) AS precio FROM tarifas t JOIN revisiones r ON r.id = t.revision_id "
-        "WHERE r.alerta_id = ? AND r.fin IS NOT NULL "
+        "WHERE r.alerta_id = ? AND r.fin IS NOT NULL AND t.visto IS NULL "
         "GROUP BY r.id, t.fuente, t.tramo, t.fecha, t.fecha_vuelta", (alerta_id,))
     por_dia_clave = defaultdict(list)
     for f in filas:
@@ -318,6 +329,96 @@ def _paso(texto: str | None = None) -> None:
         ESTADO["texto"] = texto
 
 
+def firma_busqueda(a: dict) -> str:
+    """Todo lo que cambia los precios que se piden. Solo se heredan entre revisiones con la misma firma."""
+    return "|".join(str(a.get(k) or "") for k in ("origen", "destino", "fecha_desde", "fecha_hasta", "dias",
+                                                  "flex", "max_horas", "personas", "solo_directos"))
+
+
+def toca_completa(a: dict, motivo: str, firma: str) -> bool:
+    """¿Se miran todas las fechas? Siempre si la pides tú; si no, dos veces cada 24 h."""
+    if motivo == "manual":
+        return True
+    hace_un_dia = (datetime.now() - timedelta(hours=24)).isoformat(timespec="seconds")
+    completas = db.q("SELECT inicio FROM revisiones WHERE alerta_id=? AND firma=? AND tipo='completa' "
+                     "AND fin IS NOT NULL AND inicio>=? ORDER BY inicio DESC", (a["id"], firma, hace_un_dia))
+    if len(completas) >= COMPLETAS_DIA:
+        return False
+    return not completas or datetime.now() - datetime.fromisoformat(completas[0]["inicio"]) >= SEPARACION_COMPLETAS
+
+
+def _clave_google(t: dict) -> tuple:
+    return ("iv", t["fecha"], t["fecha_vuelta"]) if t["tramo"] == "iv" else (t["tramo"], t["fecha"])
+
+
+def memoria_google(a: dict, firma: str) -> dict[tuple, list[dict]]:
+    """Los precios de Google de la revisión anterior que tienen menos de MEMORIA."""
+    rev = db.uno("SELECT id, inicio FROM revisiones WHERE alerta_id=? AND firma=? AND fin IS NOT NULL "
+                 "ORDER BY id DESC LIMIT 1", (a["id"], firma))
+    if not rev:
+        return {}
+    limite = (datetime.now() - MEMORIA).isoformat(timespec="seconds")
+    recordadas = defaultdict(list)
+    for t in db.q("SELECT fuente, tramo, fecha, fecha_vuelta, precio, aerolinea, escalas, hora, enlace, "
+                  "duracion_min, duracion_vuelta_min, IFNULL(visto, ?) AS visto FROM tarifas "
+                  "WHERE revision_id=? AND fuente='google'", (rev["inicio"], rev["id"])):
+        if t["visto"] >= limite:
+            recordadas[_clave_google(t)].append(t)
+    return dict(recordadas)
+
+
+def fechas_rapidas(a: dict, al: dict, conocidas: list[dict], posibles: list[tuple]) -> list[tuple]:
+    """Las fechas que se miran en una revisión rápida: las de las combinaciones más baratas y
+    algunas de las que no se sabe el precio."""
+    combos = combinaciones(a, al, conocidas, solo_directos=bool(a["solo_directos"]), max_min=max_minutos(a)) \
+        or combinaciones(a, al, conocidas)
+    elegidas = {"ida": [], "vuelta": []}
+    for c in [c for c in combos if c["en_rango"]] + [c for c in combos if not c["en_rango"]]:
+        for tramo in elegidas:
+            if c[tramo] not in elegidas[tramo] and len(elegidas[tramo]) < RAPIDA_FECHAS:
+                elegidas[tramo].append(c[tramo])
+    sabidas = {(t["tramo"], t["fecha"]) for t in conocidas if t["fuente"] == "google"}
+    huecos = [k for k in posibles if k not in sabidas]
+    quiero = {(tramo, f) for tramo, fechas in elegidas.items() for f in fechas}
+    quiero |= set(random.sample(huecos, min(RAPIDA_HUECOS, len(huecos))))
+    return [k for k in posibles if k in quiero]
+
+
+def _consultar_google(tareas: list[tuple]) -> tuple[dict, list, bool]:
+    """Hace las consultas [(clave, texto, función)]. Las que fallan se repiten una vez al final.
+
+    Si Google rechaza muchas seguidas se espera unos minutos y se sigue; si vuelve a pasar, se deja.
+    Devuelve ({clave: tarifas}, claves sin respuesta, si se ha dejado a medias).
+    """
+    hechas, pendientes, descansos = {}, list(tareas), 0
+    for vuelta in range(2):
+        fallidas, seguidos = [], 0
+        for i, tarea in enumerate(pendientes):
+            clave, texto, consulta = tarea
+            if vuelta == 0:
+                _paso(texto)
+            try:
+                hechas[clave] = consulta()
+                seguidos = 0
+            except Exception as e:
+                log.info("Google no contestó (%s): %s", clave, str(e)[:200])
+                fallidas.append(tarea)
+                seguidos += 1
+                if seguidos >= CORTE_GOOGLE:
+                    if descansos:
+                        return hechas, [t[0] for t in fallidas + pendientes[i + 1:]], True
+                    descansos += 1
+                    seguidos = 0
+                    fuentes.pausa(*ESPERA_GOOGLE)
+            fuentes.pausa()
+        pendientes = fallidas
+        if not pendientes:
+            break
+        if vuelta == 0:
+            fuentes.pausa(20, 40)
+    return hechas, [t[0] for t in pendientes], False
+
+
 def revisar_alerta(a: dict, motivo: str) -> int | None:
     if caducada(a):
         db.ex("UPDATE alertas SET activa=0 WHERE id=?", (a["id"],))
@@ -332,12 +433,18 @@ def revisar_alerta(a: dict, motivo: str) -> int | None:
     token_av = db.ajuste("aviasales_token", "")
     limite = max_minutos(a)
     personas = personas_de(a)
+    directos = bool(a["solo_directos"])
+    firma = firma_busqueda(a)
+    completa = toca_completa(a, motivo, firma)
+    memoria = memoria_google(a, firma)
+    completa = completa or not memoria      # sin precios recientes no se sabe cuáles son las baratas
 
     ESTADO.update(ocupado=True, alerta_id=a["id"], paso=0,
-                  total=4 + (2 if token_av else 0) + len(fechas_ida) + len(fechas_vuelta) + RT_TOP,
+                  total=4 + (2 if token_av else 0) + RT_TOP
+                  + (len(fechas_ida) + len(fechas_vuelta) if completa else 2 * RAPIDA_FECHAS + RAPIDA_HUECOS),
                   texto=f"{o} → {dst}: empezando")
-    rev_id = db.ex("INSERT INTO revisiones(alerta_id, inicio, motivo) VALUES(?,?,?)",
-                   (a["id"], ahora_iso(), motivo))
+    rev_id = db.ex("INSERT INTO revisiones(alerta_id, inicio, motivo, firma) VALUES(?,?,?,?)",
+                   (a["id"], ahora_iso(), motivo, firma))
     tarifas: list[dict] = []
     errores: list[str] = []
 
@@ -348,7 +455,8 @@ def revisar_alerta(a: dict, motivo: str) -> int | None:
         try:
             tarifas += fuentes.ryanair_tramo(oo, dd, f1, f2, tramo, personas)
         except Exception as e:
-            errores.append(f"Ryanair ({tramo}): {e}")
+            log.info("Ryanair no contestó (%s): %s", tramo, str(e)[:200])
+            errores.append(f"Ryanair no contestó ({tramo}).")
 
     # Wizz Air: una consulta por bloque de 30 días y tramo
     for tramo, (oo, dd, f1, f2) in (("ida", (o, dst, al["ida_desde"], al["ida_hasta"])),
@@ -357,7 +465,8 @@ def revisar_alerta(a: dict, motivo: str) -> int | None:
         try:
             tarifas += fuentes.wizz_tramo(oo, dd, f1, f2, tramo, personas)
         except Exception as e:
-            errores.append(f"Wizz Air ({tramo}): {e}")
+            log.info("Wizz Air no contestó (%s): %s", tramo, str(e)[:200])
+            errores.append(f"Wizz Air no contestó ({tramo}).")
 
     # Aviasales (si hay token)
     if token_av:
@@ -366,70 +475,93 @@ def revisar_alerta(a: dict, motivo: str) -> int | None:
             tarifas += fuentes.aviasales_tramo(token_av, o, dst, al["ida_desde"], al["ida_hasta"], "ida", limite)
             tarifas += fuentes.aviasales_tramo(token_av, dst, o, al["vuelta_desde"], al["vuelta_hasta"], "vuelta", limite)
         except Exception as e:
-            errores.append(f"Aviasales (solo ida): {e}")
+            log.info("Aviasales no contestó (solo ida): %s", str(e)[:200])
+            errores.append("Aviasales no contestó (solo ida).")
         _paso(f"{o} → {dst}: Aviasales (ida y vuelta)")
         try:
             tarifas += fuentes.aviasales_ida_vuelta(token_av, o, dst, al["ida_desde"], al["ida_hasta"],
                                                     al["n_min"], al["n_max"])
         except Exception as e:
-            errores.append(f"Aviasales (ida y vuelta): {e}")
+            log.info("Aviasales no contestó (ida y vuelta): %s", str(e)[:200])
+            errores.append("Aviasales no contestó (ida y vuelta).")
 
-    # Google Flights: una consulta por día y tramo
-    fallos, seguidos, ultimo_error, hechas = 0, 0, "", 0
-    for tramo, oo, dd, fechas in (("ida", o, dst, fechas_ida), ("vuelta", dst, o, fechas_vuelta)):
-        for f in fechas:
-            _paso(f"{o} → {dst}: Google Flights ({tramo} {avisos.fecha_corta(f)})")
-            if seguidos >= CORTE_GOOGLE:
-                continue
-            try:
-                tarifas += fuentes.google_tramo(oo, dd, f, tramo, limite, personas)
-                seguidos = 0
-            except Exception as e:
-                fallos, seguidos, ultimo_error = fallos + 1, seguidos + 1, str(e)[:200]
-            hechas += 1
-            fuentes.pausa()
-    if fallos:
-        corte = f" Se paró tras {CORTE_GOOGLE} fallos seguidos." if seguidos >= CORTE_GOOGLE else ""
-        errores.append(f"Google Flights: fallaron {fallos} de {hechas} consultas.{corte} "
-                       f"Último error: {ultimo_error}")
+    # Google Flights: una consulta por día y tramo (todos, o solo los más baratos si es rápida)
+    posibles = [("ida", f) for f in fechas_ida] + [("vuelta", f) for f in fechas_vuelta]
+    recordadas = [t for lista in memoria.values() for t in lista]
+    elegidas = posibles if completa else fechas_rapidas(a, al, tarifas + recordadas, posibles)
 
-    # Google Flights: las combinaciones más prometedoras, como billete de ida y vuelta
-    previas = combinaciones(a, al, tarifas, max_min=limite) or combinaciones(a, al, tarifas)
-    elegidas = [c for c in previas if c["en_rango"]][:8]
-    elegidas += [c for c in previas if c not in elegidas][:RT_TOP - len(elegidas)]
-    fallos_rt = 0
-    for i, c in enumerate(elegidas):
-        _paso(f"{o} → {dst}: Google Flights (ida y vuelta {i + 1}/{len(elegidas)})")
-        try:
-            tarifas += fuentes.google_ida_vuelta(o, dst, c["ida"], c["vuelta"], bool(a["solo_directos"]),
-                                                 limite, personas)
-        except Exception as e:
-            fallos_rt += 1
-            ultimo_error = str(e)[:200]
-        fuentes.pausa()
+    def tarea_tramo(tramo, f):
+        oo, dd = (o, dst) if tramo == "ida" else (dst, o)
+        return ((tramo, f), f"{o} → {dst}: Google Flights ({tramo} {avisos.fecha_corta(f)})",
+                lambda: fuentes.google_tramo(oo, dd, f, tramo, limite, personas))
+
+    tareas = [tarea_tramo(*k) for k in elegidas]
+    hechas, sin_respuesta, cortada = _consultar_google(tareas)
+    n_consultas = len(tareas)
+
+    # Google Flights: las combinaciones más prometedoras, como billete de ida y vuelta. Se eligen
+    # también con los precios heredados: así la más barata de antes siempre se vuelve a comprobar.
+    def heredadas():
+        return [t for k, lista in memoria.items() if k not in hechas for t in lista]
+
+    nuevas = tarifas + [t for lista in hechas.values() for t in lista]
+    previas = combinaciones(a, al, nuevas + heredadas(), solo_directos=directos, max_min=limite)
+    if not previas and not directos:
+        previas = combinaciones(a, al, nuevas + heredadas())
+    n_rt, n_rango = (RT_TOP, 8) if completa else (RAPIDA_RT, 6)
+    pares = [c for c in previas if c["en_rango"]][:n_rango]
+    pares += [c for c in previas if c not in pares][:n_rt - len(pares)]
+    tareas_rt = [(("iv", c["ida"], c["vuelta"]), f"{o} → {dst}: Google Flights (ida y vuelta {i + 1}/{len(pares)})",
+                  lambda c=c: fuentes.google_ida_vuelta(o, dst, c["ida"], c["vuelta"], directos, limite, personas))
+                 for i, c in enumerate(pares)]
+    n_consultas += len(tareas_rt)
+    if cortada:   # Google lo está rechazando todo: mejor no insistir
+        sin_respuesta += [t[0] for t in tareas_rt]
+    else:
+        hechas_rt, sin_rt, cortada = _consultar_google(tareas_rt)
+        hechas.update(hechas_rt)
+        sin_respuesta += sin_rt
+    tarifas += [t for lista in hechas.values() for t in lista]
+    frescas = list(tarifas)
+    tarifas += heredadas()
     ESTADO["paso"] = ESTADO["total"]
-    if fallos_rt:
-        errores.append(f"Google Flights (ida y vuelta): fallaron {fallos_rt} de {len(elegidas)}. "
-                       f"Último error: {ultimo_error}")
+
+    # Un billete de ida y vuelta sin respuesta no deja un hueco: queda la suma de los dos sueltos.
+    sin_precio = [k for k in sin_respuesta if k not in memoria and k[0] != "iv"]
+    if sin_respuesta:
+        cubiertas = sum(1 for k in sin_respuesta if k in memoria)
+        partes = [f"Google Flights no contestó en {len(sin_respuesta)} de {n_consultas} consultas."]
+        if cubiertas:
+            partes.append(f"En {cubiertas} se usa el último precio visto (de hace menos de 24 h).")
+        if sin_precio:
+            partes.append(f"Fechas que quedan sin precio: {len(sin_precio)}.")
+        if cortada:
+            partes.append("Las rechazaba todas, así que el resto se deja para la próxima revisión.")
+        errores.append(" ".join(partes))
+    incompleta = cortada or len(sin_precio) > 0.1 * max(1, n_consultas)
 
     db.exmany("INSERT INTO tarifas(revision_id, fuente, tramo, fecha, fecha_vuelta, precio, "
-              "aerolinea, escalas, hora, enlace, duracion_min, duracion_vuelta_min) "
-              "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+              "aerolinea, escalas, hora, enlace, duracion_min, duracion_vuelta_min, visto) "
+              "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
               [(rev_id, t["fuente"], t["tramo"], t["fecha"], t["fecha_vuelta"], t["precio"],
                 t["aerolinea"], t["escalas"], t["hora"], t["enlace"], t.get("duracion_min"),
-                t.get("duracion_vuelta_min")) for t in tarifas])
+                t.get("duracion_vuelta_min"), t.get("visto")) for t in tarifas])
 
     res = analizar(a, al, tarifas)
     m = res["mejor"]
     db.ex("UPDATE revisiones SET fin=?, mejor_precio=?, mejor_json=?, por_fuente_json=?, "
-          "n_tarifas=?, errores=? WHERE id=?",
+          "n_tarifas=?, errores=?, tipo=? WHERE id=?",
           (ahora_iso(), m["precio"] if m else None, json.dumps(m, ensure_ascii=False) if m else None,
-           json.dumps(res["por_fuente"]), len(tarifas), "\n".join(errores) or None, rev_id))
+           json.dumps(res["por_fuente"]), len(tarifas), "\n".join(errores) or None,
+           "cortada" if cortada else "completa" if completa else "rapida", rev_id))
     log.info("Revisión %s de la alerta %s: %s tarifas, mejor %s, errores: %s",
              rev_id, a["id"], len(tarifas), m["precio"] if m else None, errores or "ninguno")
 
     try:
-        comprobar_aviso(a, res)
+        # Solo se avisa de precios vistos ahora mismo, no de los heredados.
+        fresca = _mas_barata(combinaciones(a, al, frescas, solo_directos=directos, max_min=limite),
+                             lambda c: c["en_rango"])
+        comprobar_aviso(a, res, fresca, incompleta)
     except Exception:
         log.exception("Error al comprobar el aviso")
     return rev_id
@@ -444,12 +576,13 @@ def enlace_personal(chat: str | None) -> str | None:
     return nube.enlace_personal(repo, clave, destino) if repo and clave and destino else None
 
 
-def comprobar_aviso(a: dict, res: dict) -> None:
-    m = res["mejor"]
-    if not m:
-        return
-    if m["precio"] > a["precio_objetivo"]:
-        if a["ultimo_aviso_precio"] is not None:   # volvió a subir: el próximo cruce avisará
+def comprobar_aviso(a: dict, res: dict, m: dict | None, incompleta: bool) -> None:
+    """m = la combinación más barata vista en esta revisión (sin precios heredados)."""
+    if not m or m["precio"] > a["precio_objetivo"]:
+        # Volvió a subir: el próximo cruce avisará. Pero solo si es seguro: si faltan consultas, el
+        # precio de antes puede seguir ahí, y avisar otra vez de lo mismo no aporta nada.
+        sube = res["mejor"] and res["mejor"]["precio"] > a["precio_objetivo"]
+        if sube and not incompleta and a["ultimo_aviso_precio"] is not None:
             db.ex("UPDATE alertas SET ultimo_aviso_precio=NULL WHERE id=?", (a["id"],))
         return
     if a["ultimo_aviso_precio"] is not None and m["precio"] >= a["ultimo_aviso_precio"] - 0.5:
@@ -479,13 +612,13 @@ def detalle_ultima(a: dict) -> dict | None:
     al = alcance(a) or {"n_min": max(1, a["dias"] - a["flex"] - FLEX_ALT),
                         "n_max": a["dias"] + a["flex"] + FLEX_ALT}
     tarifas = db.q("SELECT fuente, tramo, fecha, fecha_vuelta, precio, aerolinea, escalas, hora, "
-                   "enlace, duracion_min, duracion_vuelta_min FROM tarifas WHERE revision_id=?", (rev["id"],))
+                   "enlace, duracion_min, duracion_vuelta_min, visto FROM tarifas WHERE revision_id=?", (rev["id"],))
     res = analizar(a, al, tarifas)
     horario = analisis_horario(a["id"])
     for c in res["combos"]:
         c["enlace_google_iv"] = fuentes.google_url_ida_vuelta(a["origen"], a["destino"], c["ida"], c["vuelta"],
                                                               personas_de(a))
-    return {"revision": {k: rev[k] for k in ("id", "inicio", "fin", "motivo", "n_tarifas", "errores")},
+    return {"revision": {k: rev[k] for k in ("id", "inicio", "fin", "motivo", "n_tarifas", "errores", "tipo")},
             "mejor": res["mejor"], "combos": res["combos"], "n_min": al["n_min"], "n_max": al["n_max"],
             "alternativas": alternativas(a, res, horario), "horario": horario,
             "fuentes_con_datos": sorted({t["fuente"] for t in tarifas})}

@@ -5,8 +5,8 @@
                                  de cada persona y deja la base cifrada lista para guardar
 
 GitHub arranca el flujo en 8 huecos fijos al día (hora UTC). Cada día se eligen al azar
-los que tocan (5 por defecto); GitHub suele arrancar con algunos minutos de retraso, lo
-que añade todavía más azar a la hora real de la búsqueda.
+los que tocan (5 por defecto). GitHub los arranca con retraso (en diciembre de 2026, entre 8 y
+17 horas), así que la hora real de la búsqueda no se puede saber de antemano.
 
 El repositorio es público: alertas.json, la base de datos y los datos de la página pública
 van cifrados (cifrado.py) y el registro de cada ejecución no enseña rutas ni precios.
@@ -30,6 +30,7 @@ ARCHIVO_ALERTAS = CARPETA / "alertas.json"
 BASE_CIFRADA = CARPETA / "vuelos.db.cifrado"
 CARPETA_WEB = CARPETA / "web"      # un archivo cifrado por persona para la página pública
 FLUJO_REVISAR = "revisar.yml"
+FLUJO_BOT = "bot.yml"
 HUECOS = ["17 0 * * *", "41 3 * * *", "9 6 * * *", "33 9 * * *",
           "52 12 * * *", "26 15 * * *", "4 18 * * *", "48 21 * * *"]
 CAMPOS = ["origen", "destino", "fecha_desde", "fecha_hasta", "dias", "flex", "precio_objetivo",
@@ -220,35 +221,14 @@ def alerta_a_json(a: dict) -> dict:
 
 # ---------------------------------------------------------------- revisión en GitHub
 
-def registrar_plan(n: int, cron: str | None) -> None:
-    """Guarda las horas de hoy (hora de Madrid) para que la página las enseñe."""
-    import db
-    from zoneinfo import ZoneInfo
-    madrid = ZoneInfo("Europe/Madrid")
-    ahora_utc = datetime.now(timezone.utc)
-    dia_utc = (momento_programado(cron, ahora_utc) if cron in HUECOS else ahora_utc).date()
-
-    def local(i: int) -> str:
-        h, m = _hora_minuto(HUECOS[i])
-        return datetime(dia_utc.year, dia_utc.month, dia_utc.day, h, m, tzinfo=timezone.utc) \
-            .astimezone(madrid).strftime("%Y-%m-%dT%H:%M")
-
-    horas = [local(i) for i in elegidos(dia_utc, n)]
-    dia = horas[0][:10]
-    if not db.q("SELECT 1 FROM planificacion WHERE dia=?", (dia,)):
-        db.exmany("INSERT INTO planificacion(dia, hora) VALUES(?, ?)", [(dia, h) for h in horas])
-    if cron in HUECOS:
-        db.ex("UPDATE planificacion SET estado='hecha' WHERE dia=? AND hora=?", (dia, local(HUECOS.index(cron))))
-    # GitHub a veces no lanza un hueco programado: pasadas 3 h se da por perdido.
-    limite = (datetime.now(madrid) - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M")
-    db.ex("UPDATE planificacion SET estado='perdida' WHERE estado='pendiente' AND hora<?", (limite,))
-
-
 def podar() -> None:
     """Mantiene pequeña la base de datos que se guarda en GitHub."""
     import db
     # Los enlaces solo hacen falta en la última revisión de cada alerta y son lo que más ocupa.
     db.ex("UPDATE tarifas SET enlace=NULL WHERE enlace IS NOT NULL AND revision_id NOT IN "
+          "(SELECT MAX(id) FROM revisiones WHERE fin IS NOT NULL GROUP BY alerta_id)")
+    # Igual que los precios heredados de revisiones anteriores: solo valen para la última.
+    db.ex("DELETE FROM tarifas WHERE visto IS NOT NULL AND revision_id NOT IN "
           "(SELECT MAX(id) FROM revisiones WHERE fin IS NOT NULL GROUP BY alerta_id)")
     limite = (date.today() - timedelta(days=180)).isoformat()
     db.ex("DELETE FROM revisiones WHERE inicio < ?", (limite,))
@@ -268,8 +248,7 @@ def revisar() -> None:
     db.iniciar(wal=False)
     datos = abrir_alertas(leer_alertas(), clave)
     cambiadas = sincronizar(datos)
-    evento, cron = os.environ.get("EVENTO", ""), os.environ.get("CRON") or None
-    registrar_plan(datos.get("revisiones_dia", 5), cron if evento == "schedule" else None)
+    evento = os.environ.get("EVENTO", "")
 
     activas = db.q("SELECT * FROM alertas WHERE activa=1 ORDER BY id")
     pedida = (os.environ.get("ALERTA") or "").strip()
@@ -326,6 +305,7 @@ concurrency:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   revisar:
@@ -337,6 +317,14 @@ jobs:
       CRON: ${{{{ github.event.schedule }}}}
       ALERTA: ${{{{ github.event.inputs.alerta }}}}
     steps:
+      # GitHub arranca bot.yml muchas menos veces de las pedidas: se aprovecha cada arranque de este
+      # flujo (y el final de cada revisión) para que el bot mire si le han escrito.
+      - name: Avisar al bot
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{{{ github.token }}}}
+        run: gh workflow run {FLUJO_BOT} --ref {rama} --repo "$GITHUB_REPOSITORY"
       - uses: actions/checkout@v5
       - name: ¿Toca revisar ahora?
         id: decidir
@@ -385,10 +373,13 @@ jobs:
           git add -A
           git commit -q -m "Datos $(date '+%Y-%m-%d %H:%M')"
           git push -q -f "https://x-access-token:${{GH_TOKEN}}@github.com/${{GITHUB_REPOSITORY}}.git" datos
+      - name: Avisar al bot al terminar
+        if: always() && steps.decidir.outputs.revisar == 'si'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{{{ github.token }}}}
+        run: gh workflow run {FLUJO_BOT} --ref {rama} --repo "$GITHUB_REPOSITORY"
 """
-
-
-FLUJO_BOT = "bot.yml"
 
 
 def bot_yaml(rama: str) -> str:

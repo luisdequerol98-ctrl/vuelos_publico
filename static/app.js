@@ -144,7 +144,7 @@ function codigoAlerta(d) {
     Number(d.personas || 1), Math.round(Number(d.precio_objetivo)), medias, d.solo_directos ? 1 : 0].join("_");
 }
 
-// Las mismas reglas que reglas.validar_alerta, para no esperar 10 minutos a que el bot diga que algo falla.
+// Las mismas reglas que reglas.validar_alerta, para no esperar horas a que el bot diga que algo falla.
 function validarPublico(d) {
   if (!d.fecha_desde || !d.fecha_hasta) return "Indica el primer día de ida y el último de vuelta.";
   const f1 = fecha(d.fecha_desde), f2 = fecha(d.fecha_hasta), rango = Math.round((f2 - f1) / 86400000);
@@ -185,10 +185,10 @@ function pintarEstado(s) {
     const texto = { hecha: "hecha", pendiente: "pendiente", perdida: "perdida (equipo apagado)" }[p.estado];
     return `<span class="ficha ${p.estado}" title="Revisión de las ${h}: ${texto}" aria-label="${h} ${texto}">${icono} ${h}</span>`;
   }).join("");
-  const plan = fichas
-    ? `<span class="grupo">Revisiones de hoy: ${fichas}</span>`
-    : `<span class="grupo">No quedan revisiones automáticas hoy</span>`;
   const nube = s.modo === "nube";
+  const plan = fichas
+    ? `<span class="grupo">Revisiones de hoy${nube ? " hasta ahora" : ""}: ${fichas}</span>`
+    : `<span class="grupo">${nube ? "Hoy aún no ha habido revisiones (GitHub las lanza con retraso)" : "No quedan revisiones automáticas hoy"}</span>`;
   document.body.classList.toggle("modo-nube", nube);
   const tg = s.telegram
     ? `<span class="grupo"><span class="punto bien"></span>Telegram conectado${nube ? " en GitHub" : ""}</span>`
@@ -306,7 +306,7 @@ function pintarVacio() {
       <ol class="pasos">
         <li>Indica a la izquierda destino, fechas, días, cuántas personas viajáis y el precio que quieres pagar.</li>
         <li>Pulsa <b>Crear alerta en Telegram</b>: se abre ${enlaceBot()}. Pulsa <b>Iniciar</b>.</li>
-        <li>En unos 10 minutos el bot te confirma la alerta y te envía tu <b>enlace personal</b>, con el que verás aquí tus alertas, gráficos e historial.</li>
+        <li>El bot te confirma la alerta (puede tardar unas horas) y te envía tu <b>enlace personal</b>, con el que verás aquí tus alertas, gráficos e historial.</li>
         <li>Después consulta Google Flights, Ryanair y Wizz Air varias veces al día, a horas al azar, y te escribe cuando encuentre tu precio.</li>
       </ol>
     </div>`;
@@ -483,7 +483,7 @@ const selectores = {};
       const enlace = `https://t.me/${encodeURIComponent(PUBLICO.bot)}?start=${codigoAlerta(datos)}`;
       window.open(enlace, "_blank", "noopener");
       const ok = $("#form-ok");
-      ok.innerHTML = `Se ha abierto Telegram: pulsa <b>Iniciar</b>. En unos 10 minutos el bot te confirmará la alerta y te enviará tu enlace personal. ¿No se ha abierto? <a href="${esc(enlace)}" target="_blank" rel="noopener">Abrir el bot</a>.`;
+      ok.innerHTML = `Se ha abierto Telegram: pulsa <b>Iniciar</b>. El bot te confirmará la alerta y te enviará tu enlace personal; puede tardar unas horas. ¿No se ha abierto? <a href="${esc(enlace)}" target="_blank" rel="noopener">Abrir el bot</a>.`;
       ok.hidden = false;
       return;
     }
@@ -587,7 +587,7 @@ function htmlCifras(d) {
     ${heroe}
     <div class="cifra"><span class="etiqueta">Mejor hasta ahora</span><span class="valor">${euros(minimo?.precio)}</span><span class="delta">${minimo ? `el ${fHora(minimo.inicio)}` : ""}</span></div>
     <div class="cifra"><span class="etiqueta">Revisiones</span><span class="valor">${d.historial.length}</span><span class="delta">${hoy} hoy</span></div>
-    <div class="cifra"><span class="etiqueta">Última revisión</span><span class="valor" style="font-size:20px">${hace(u.revision.inicio)}</span><span class="delta">Con datos: ${esc(fuentesTxt)}</span></div>
+    <div class="cifra"><span class="etiqueta">Última revisión</span><span class="valor" style="font-size:20px">${hace(u.revision.inicio)}</span><span class="delta">${u.revision.tipo === "rapida" ? "Rápida, solo las fechas más baratas. " : ""}Con datos: ${esc(fuentesTxt)}</span></div>
   </div>`;
 }
 
@@ -604,6 +604,7 @@ function cajaTramo(titulo, fechaTxt, t, precio, duraciones) {
     <span class="t">${titulo} · ${esc(FUENTES[t.fuente] || t.fuente)}</span>
     <span class="f">${fechaTxt}${t.hora ? ` · ${esc(t.hora)}` : ""}</span>
     <span>${descTramo(t, duraciones)} · <b>${euros(precio)}</b></span>
+    ${t.visto ? `<span class="nota">Precio visto ${hace(t.visto)}</span>` : ""}
     ${t.enlace ? `<a href="${esc(t.enlace)}" target="_blank" rel="noopener">Ver en ${esc(FUENTES[t.fuente] || t.fuente)}</a>` : ""}
   </div>`;
 }
@@ -786,7 +787,8 @@ function textoCombo(c) {
   const como = c.tipo === "separados"
     ? `Ida: ${quien(c.tramo_ida)} · ${euros(c.tramo_ida.precio)}${di ? ` · ${di}` : ""}<br>Vuelta: ${quien(c.tramo_vuelta)} · ${euros(c.tramo_vuelta.precio)}${dv ? ` · ${dv}` : ""}`
     : `Ida y vuelta: ${quien(c.tramo_ida)}${di ? `<br>Trayectos: ida ${di}${dv ? `, vuelta ${dv}` : ""}` : ""}`;
-  return `<b>${euros(c.precio)}</b> · ${fCorta(c.ida)} → ${fCorta(c.vuelta)} · ${c.dias} días<br>${como}${c.en_rango ? "" : "<br><i>Fuera de tus fechas o de tu duración</i>"}`;
+  const visto = c.tramo_ida?.visto || c.tramo_vuelta?.visto;   // precio de una revisión anterior
+  return `<b>${euros(c.precio)}</b> · ${fCorta(c.ida)} → ${fCorta(c.vuelta)} · ${c.dias} días<br>${como}${visto ? `<br><i>Precio visto ${hace(visto)}</i>` : ""}${c.en_rango ? "" : "<br><i>Fuera de tus fechas o de tu duración</i>"}`;
 }
 
 function prepararCalendario() {
@@ -867,7 +869,12 @@ function htmlAvisos(d) {
 
 function htmlErrores(u) {
   if (!u.revision.errores) return "";
-  return `<section class="tarjeta"><h2>Incidencias de la última revisión</h2><div class="aviso-caja">${esc(u.revision.errores)}</div></section>`;
+  // Antes del 11/12/2026 el texto era el error técnico en inglés: se resume.
+  const viejo = /Último error:/.test(u.revision.errores);
+  const texto = viejo ? "Google Flights no contestó a algunas consultas." : u.revision.errores;
+  return `<section class="tarjeta"><h2>Consultas sin respuesta en la última revisión</h2>
+    <p class="nota">${esc(texto).replace(/\n/g, "<br>")}</p>
+    <p class="nota">Es normal: Google rechaza algunas consultas y se vuelven a intentar en la siguiente revisión.</p></section>`;
 }
 
 /* ---------- acciones del detalle */

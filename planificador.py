@@ -67,6 +67,19 @@ def plan_de_hoy() -> list[dict]:
                 (date.today().isoformat(),))
 
 
+def hechas_hoy() -> list[dict]:
+    """En modo GitHub las horas previstas no valen (arranca con horas de retraso): se enseñan las
+    revisiones de hoy que ya se han hecho."""
+    horas, previo = [], None
+    for r in db.q("SELECT inicio, fin FROM revisiones WHERE fin IS NOT NULL AND inicio>=? ORDER BY inicio",
+                  (date.today().isoformat(),)):
+        # las alertas de una misma ejecución van seguidas: cuentan como una revisión
+        if previo is None or datetime.fromisoformat(r["inicio"]) - previo > timedelta(minutes=2):
+            horas.append({"hora": r["inicio"], "estado": "hecha"})
+        previo = datetime.fromisoformat(r["fin"])
+    return horas
+
+
 def _bucle() -> None:
     import remoto
     while True:

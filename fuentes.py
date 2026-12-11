@@ -138,16 +138,16 @@ def minutos_estimados(origen: str, destino: str) -> int | None:
 EN_GITHUB = os.environ.get("GITHUB_ACTIONS") == "true"
 
 
-def _reintentar(funcion, *args, intentos: int = 3):
-    """Google responde de forma irregular a las conexiones desde centros de datos (GitHub):
-    la misma consulta que falla suele salir bien unos segundos después."""
+def _reintentar(funcion, *args, intentos: int = 2):
+    """Google rechaza parte de las consultas. Aquí se repite una sola vez y con calma; lo que
+    siga fallando lo vuelve a intentar el motor más tarde, para no insistir cuando está saturado."""
     for i in range(intentos):
         try:
             return funcion(*args)
         except Exception:
             if i == intentos - 1:
                 raise
-            pausa(2, 4)
+            pausa(4, 8)
 
 
 def _consulta_google(vuelos: list[FlightQuery], viaje: str, max_escalas: int | None = None,

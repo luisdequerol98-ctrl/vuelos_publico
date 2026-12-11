@@ -80,7 +80,8 @@ def crear():
             datos["alertas"].append(nueva)
             return nueva["id"]
         try:
-            nuevo = remoto.modificar_alertas(anadir, f"Nueva alerta {nueva['origen']}-{nueva['destino']}")
+            # sin la ruta: en un repositorio público cualquiera lee los mensajes de los commits
+            nuevo = remoto.modificar_alertas(anadir, "Alerta nueva")
         except Exception as e:
             return error(f"No se pudo guardar en GitHub: {e}")
         return jsonify({"id": nuevo})
@@ -182,7 +183,7 @@ def estado():
         info = remoto.estado()
         ultima = db.uno("SELECT MAX(fin) AS fin FROM revisiones")
         return jsonify({**info, "ultima_fin": ultima["fin"] if ultima else None,
-                        "plan_hoy": planificador.plan_de_hoy()})
+                        "plan_hoy": planificador.hechas_hoy()})
     return jsonify({**motor.ESTADO, "modo": "local", "pendientes": motor.pendientes(),
                     "plan_hoy": planificador.plan_de_hoy(),
                     "telegram": avisos.configurado(),

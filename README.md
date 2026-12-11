@@ -36,17 +36,15 @@ más de 45 minutos, esa revisión se marca como perdida.
 
 ## Revisar con el PC apagado (GitHub Actions)
 
-En **Ajustes → Revisar con el PC apagado** se conecta con un repositorio **privado** de
-GitHub. A partir de ahí:
+En **Ajustes → Revisar con el PC apagado** se conecta con un repositorio de GitHub
+(privado o público, ver más abajo). A partir de ahí:
 
 - GitHub Actions revisa los precios aunque el PC esté apagado (gratis: 2.000 minutos al
-  mes en repositorios privados). Medido el 17/11/2026: Google responde de forma irregular
-  desde GitHub (falla ~1 de cada 2 primeros intentos) y cada consulta se repite hasta 3
-  veces; así se recupera casi todo (2 fallos de 28), pero cada revisión gasta de 2 a 10
-  minutos por alerta según el rango. Con 5 revisiones al día caben 1 o 2 alertas con rangos
-  de un mes.
+  mes en repositorios privados). Google rechaza parte de las consultas (ver «Cuánto se
+  consulta»).
 - Cada día se eligen al azar 5 de 8 huecos repartidos por el día (el número se cambia en
-  Ajustes, máximo 8). GitHub suele arrancar con unos minutos de retraso, lo que añade azar.
+  Ajustes, máximo 8). GitHub los arranca con horas de retraso (medido en diciembre de 2026:
+  entre 8 y 17 h), así que la página enseña las revisiones hechas, no las previstas.
 - Tus alertas viven en `alertas.json` (rama principal) y los resultados en `vuelos.db`
   (rama `datos`). Los tokens de Telegram y Aviasales van como **secretos** del repositorio.
 - Esta página sigue funcionando igual: enseña lo que ha encontrado GitHub y, al crear o
@@ -55,19 +53,46 @@ GitHub. A partir de ahí:
 - «Volver al modo local» hace que vuelva a revisar este PC. Para que GitHub deje de
   revisar, desactiva el flujo «Revisar vuelos» en la pestaña *Actions* del repositorio.
 
-Si alguna consulta a Google se pierde, aparece en «Incidencias de la última revisión».
+Si alguna consulta a Google se pierde, aparece en «Consultas sin respuesta en la última revisión».
 Ryanair y Wizz Air funcionan desde GitHub sin problemas.
 
 Token necesario (*fine-grained*, solo para ese repositorio): Actions, Contents, Secrets y
 Workflows en *Read and write*.
 
 **Repositorio público** (minutos de GitHub ilimitados y gratis): la app lo acepta si lo
-confirmas al conectar. Quedan a la vista tus alertas, el historial de precios y los registros
-de cada revisión; los tokens siguen ocultos como secretos. Los commits que hace la app usan
-el correo anónimo de GitHub (`…@users.noreply.github.com`), pero los commits anteriores al
-17/11/2026 tienen el correo de la cuenta: para un repositorio público, mejor uno nuevo.
-GitHub desactiva los flujos programados de un repositorio público tras 60 días sin actividad
-(avisa por correo y se reactiva con un clic).
+confirmas al conectar. Desde el 20/11/2026 `alertas.json`, la base de datos
+(`vuelos.db.cifrado`) y los datos de la página pública van **cifrados** (AES-256-GCM,
+`cifrado.py`) con una llave que está en `nube.json` y en el secreto `CLAVE_DATOS`; el
+registro de cada ejecución no enseña rutas ni precios. **Guarda `nube.json`**: sin esa llave
+no se pueden leer los datos de GitHub (habría que empezar de cero). Los commits que hace la
+app usan el correo anónimo de GitHub (`…@users.noreply.github.com`). GitHub desactiva los
+flujos programados de un repositorio público tras 60 días sin actividad (avisa por correo y
+se reactiva con un clic).
+
+## Compartir: página pública y bot de Telegram
+
+Cualquiera con el enlace de la **página pública** (GitHub Pages, carpeta `docs`, se sube con
+«Subir el código otra vez») puede crear alertas sin cuenta ni instalar nada:
+
+1. Rellena el mismo formulario y pulsa «Crear alerta en Telegram». La página no guarda nada:
+   abre tu bot con la alerta dentro del enlace (`t.me/<bot>?start=BCN_LIS_…`).
+2. El bot (`bot.py`, flujo `bot.yml`) da de alta la alerta con el chat de esa persona y le
+   contesta con su **enlace personal**. Mira los mensajes en cada arranque de «Revisar vuelos»
+   y al terminar cada revisión, unas 10-15 veces al día: puede tardar unas horas. (Pide además
+   un arranque cada 10 minutos, pero GitHub solo concede 2 o 3 al día.)
+3. Los avisos le llegan a su Telegram. Con el enlace personal ve sus alertas, gráficos e
+   historial: tras cada revisión GitHub deja un archivo cifrado por persona en `web/` (rama
+   `datos`) y su navegador lo descifra con la llave del enlace (va detrás de `#`, nunca se
+   envía a ningún servidor, y la página la quita de la barra de direcciones).
+4. En el bot: `/alertas` lista las suyas, con `/pausar_N`, `/reanudar_N` y `/borrar_N`.
+
+Límites: 3 alertas activas por persona y 15 en total (cada alerta alarga cada revisión 2-10
+minutos). Tus alertas (las de esta página o las que crees desde el bot) no tienen límite.
+En esta página las alertas de otras personas aparecen con «de Ana» y las puedes gestionar.
+En Ajustes → Compartir están la página pública y tu enlace personal.
+
+Hay que activar GitHub Pages una vez: *Settings → Pages* del repositorio → *Deploy from a
+branch* → rama `main`, carpeta `/docs` → *Save*.
 
 **Redes de empresa**: si la red inspecciona HTTPS (Netskope, Zscaler…), la app usa los
 certificados de Windows gracias a `truststore`; sin eso, GitHub falla con
@@ -85,7 +110,22 @@ certificados de Windows gracias a `truststore`; sin eso, GitHub falla con
 Duraciones: Google Flights y Ryanair dan horas reales (con zonas horarias). Wizz Air no
 da hora de llegada, así que su duración se estima por distancia (se marca con «≈»).
 
-En cada revisión se mira tu rango **± 5 días** y tu duración **± 2 días**, para poder
+## Cuánto se consulta
+
+Cuantas más consultas se hacen, más rechaza Google: a veces enseña una página para comprobar
+que no eres un robot («Could not find flight data») y a veces devuelve un error («Extra
+data»). Para no saturarlo:
+
+- **Dos revisiones completas cada 24 h** (separadas al menos 8 h): todas las fechas.
+- **El resto, rápidas**: las 8 fechas más baratas de ida y de vuelta, hasta 8 sin precio
+  reciente y las 8 mejores combinaciones de ida y vuelta. Los demás precios de Google se
+  heredan de la revisión anterior si tienen menos de 24 h (la página dice cuándo se vieron).
+- «Revisar ahora» hace siempre una completa.
+- Si Google rechaza 8 seguidas, espera 3-5 minutos y sigue; si vuelve a pasar, lo deja para la
+  próxima revisión.
+- Solo se avisa por Telegram de precios vistos en esa misma revisión, nunca de los heredados.
+
+En cada revisión completa se mira tu rango **± 5 días** y tu duración **± 2 días**, para poder
 proponer alternativas. Cada combinación se queda con lo más barato entre dos billetes
 de solo ida (pueden ser de webs distintas) y un billete de ida y vuelta.
 
@@ -106,13 +146,16 @@ de solo ida (pueden ser de webs distintas) y un billete de ida y vuelta.
 
 Se envía un aviso cuando el mejor precio en tus fechas es igual o inferior a tu
 objetivo. No se repite mientras no baje más; si vuelve a subir por encima, el siguiente
-cruce vuelve a avisar.
+cruce vuelve a avisar (salvo que la revisión haya quedado incompleta: entonces no se sabe si
+ha subido).
 
 ## Archivos
 
 - `app.py`: servidor web y API · `motor.py`: revisiones, combinaciones, alternativas y análisis horario
 - `fuentes.py`: Google Flights, Ryanair y Aviasales · `planificador.py`: las 5 horas aleatorias
-- `avisos.py`: Telegram · `db.py`: base de datos `vuelos.db` · `static/`: la página
+- `avisos.py`: Telegram · `db.py`: base de datos `vuelos.db` · `static/`: la página (también la pública)
+- `bot.py`: el bot de Telegram · `cifrado.py`: cifrado de lo que va a GitHub · `reglas.py`: validación
+  de alertas y código del enlace del bot · `informe.py`: lo que enseña la página de cada alerta
 - `static/aeropuertos.json` y `herramientas/generar_aeropuertos.py`: el buscador de aeropuertos
 - `buscador.log`: registro de cada revisión y de los errores
 
@@ -120,5 +163,5 @@ cruce vuelve a avisar.
 
 - Precios por persona adulta, en euros, clase turista.
 - Google Flights, Ryanair y Wizz Air no tienen API oficial: si cambian su web, la fuente
-  puede dejar de responder. La página lo muestra en «Incidencias de la última revisión».
+  puede dejar de responder. La página lo muestra en «Consultas sin respuesta».
 - Equipaje facturado y tasas de pago con tarjeta no incluidos (sobre todo en low cost).

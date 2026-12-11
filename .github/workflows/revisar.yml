@@ -26,6 +26,7 @@ concurrency:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   revisar:
@@ -37,6 +38,14 @@ jobs:
       CRON: ${{ github.event.schedule }}
       ALERTA: ${{ github.event.inputs.alerta }}
     steps:
+      # GitHub arranca bot.yml muchas menos veces de las pedidas: se aprovecha cada arranque de este
+      # flujo (y el final de cada revisión) para que el bot mire si le han escrito.
+      - name: Avisar al bot
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run bot.yml --ref main --repo "$GITHUB_REPOSITORY"
       - uses: actions/checkout@v5
       - name: ¿Toca revisar ahora?
         id: decidir
@@ -85,3 +94,9 @@ jobs:
           git add -A
           git commit -q -m "Datos $(date '+%Y-%m-%d %H:%M')"
           git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" datos
+      - name: Avisar al bot al terminar
+        if: always() && steps.decidir.outputs.revisar == 'si'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run bot.yml --ref main --repo "$GITHUB_REPOSITORY"

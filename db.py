@@ -40,7 +40,9 @@ CREATE TABLE IF NOT EXISTS revisiones(
   mejor_json TEXT,
   por_fuente_json TEXT,
   n_tarifas INTEGER DEFAULT 0,
-  errores TEXT
+  errores TEXT,
+  tipo TEXT,                          -- completa (todas las fechas) | rapida (solo las más baratas) | cortada
+  firma TEXT                          -- qué se buscaba: los precios solo se heredan entre búsquedas iguales
 );
 CREATE TABLE IF NOT EXISTS tarifas(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -55,7 +57,8 @@ CREATE TABLE IF NOT EXISTS tarifas(
   hora TEXT,
   enlace TEXT,
   duracion_min INTEGER,               -- trayecto completo (de ida, si es iv), con escalas
-  duracion_vuelta_min INTEGER         -- solo en iv
+  duracion_vuelta_min INTEGER,        -- solo en iv
+  visto TEXT                          -- cuándo se vio, si viene de una revisión anterior (NULL = en esta)
 );
 CREATE INDEX IF NOT EXISTS ix_tarifas_rev ON tarifas(revision_id);
 CREATE INDEX IF NOT EXISTS ix_revisiones_alerta ON revisiones(alerta_id);
@@ -96,7 +99,8 @@ def conectar(ruta: Path | None = None) -> sqlite3.Connection:
 MIGRACIONES = {
     "alertas": [("max_horas", "REAL"), ("personas", "INTEGER NOT NULL DEFAULT 1"),
                 ("chat_id", "TEXT"), ("quien", "TEXT")],
-    "tarifas": [("duracion_min", "INTEGER"), ("duracion_vuelta_min", "INTEGER")],
+    "revisiones": [("tipo", "TEXT"), ("firma", "TEXT")],
+    "tarifas": [("duracion_min", "INTEGER"), ("duracion_vuelta_min", "INTEGER"), ("visto", "TEXT")],
 }
 
 
