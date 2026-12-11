@@ -1,11 +1,14 @@
 """Fuentes de precios.
 
 - Google Flights (librería faster-flights): aerolíneas tradicionales, la mayoría de
-  low cost y agencias. Una consulta por día y tramo. NO muestra Ryanair ni Wizz Air.
+  low cost y agencias. Una consulta por día y tramo. Desde diciembre de 2026 también enseña
+  Ryanair y Wizz Air en algunas rutas; se siguen consultando aparte porque no rechazan consultas.
 - Ryanair (API pública de su buscador): precio más barato de cada día, una consulta
   por mes y tramo.
 - Wizz Air (API pública de su calendario): precio más barato de cada día, una consulta
   por bloque de 30 días y tramo.
+- SerpApi (opcional, 250 búsquedas gratis al mes): los precios de Google Flights cuando Google
+  no contesta. Solo es la reserva, ver motor.reserva_serpapi.
 - Aviasales / Travelpayouts (opcional, token gratuito): precios que han visto otros
   usuarios en las últimas 48 h, solo ida e ida y vuelta.
 
@@ -273,6 +276,93 @@ def google_ida_vuelta(origen: str, destino: str, ida: str, vuelta: str, solo_dir
             v = min(dentro, key=lambda x: x.price)
             return [construir(f_ida, v, v.price)]
     return []
+
+
+# ---------------------------------------------------------------- SerpApi (reserva de Google)
+
+SERPAPI = "https://serpapi.com"
+
+
+def _serpapi_pedir(ruta: str, clave: str, **params) -> dict:
+    """La clave viaja en la dirección: los errores de red se resumen para que nunca salga en un registro."""
+    try:
+        r = requests.get(f"{SERPAPI}/{ruta}", params={**params, "api_key": clave}, timeout=90)
+        datos = r.json()
+    except (requests.RequestException, ValueError) as e:
+        raise RuntimeError(f"sin conexión ({type(e).__name__})") from None
+    fallo = str(datos.get("error") or "").replace(clave, "…")
+    if r.status_code in (401, 403):
+        raise RuntimeError("no reconoce la clave")
+    if "any results" in fallo:          # no hay vuelos: no es un error
+        return {}
+    if r.status_code == 429 or "run out of searches" in fallo:
+        raise RuntimeError("se han agotado las búsquedas")
+    if r.status_code != 200 or fallo:
+        raise RuntimeError(fallo[:150] or f"código {r.status_code}")
+    return datos
+
+
+def serpapi_cuenta(clave: str) -> dict:
+    """Búsquedas que quedan este mes. Esta consulta es gratis y sirve para comprobar la clave."""
+    d = _serpapi_pedir("account.json", clave)
+    return {"quedan": int(d.get("total_searches_left") or 0), "mes": int(d.get("searches_per_month") or 0)}
+
+
+def serpapi_calendario(clave: str, origen: str, destino: str, desde: date, hasta: date, dias: int,
+                       directos: bool) -> list[tuple[str, str, float]]:
+    """(ida, vuelta, € por persona) para cada día de salida entre desde y hasta, con esos días en
+    destino. Gasta una búsqueda. Se pide para 1 adulto: así no hay duda de que es por persona."""
+    d = _serpapi_pedir("search.json", clave, engine="google_flights_calendar", departure_id=origen,
+                       arrival_id=destino, type=1, date_range_start=desde.isoformat(),
+                       date_range_end=hasta.isoformat(), round_trip_days=dias, stops=1 if directos else 0,
+                       adults=1, currency="EUR", hl="es", gl="es")
+    return [(p["outbound_date"], p["return_date"], float(p["price"])) for p in d.get("prices") or []
+            if p.get("price") and p.get("outbound_date") and p.get("return_date")]
+
+
+def _serpapi_vuelos(d: dict, max_min: int | None) -> list[dict]:
+    vuelos = [v for v in (d.get("best_flights") or []) + (d.get("other_flights") or []) if v.get("price")]
+    if max_min:
+        vuelos = [v for v in vuelos if v.get("total_duration") and v["total_duration"] <= max_min]
+    return sorted(vuelos, key=lambda v: v["price"])
+
+
+def serpapi_ida_vuelta(clave: str, origen: str, destino: str, ida: str, vuelta: str, referencia: float,
+                       directos: bool, max_min: int | None, personas: int) -> tuple[list[dict], int]:
+    """Comprueba un viaje concreto, con todas las personas y el límite de horas. Gasta 1 búsqueda
+    (2 con límite de horas, para mirar también la vuelta). Devuelve (tarifas, búsquedas gastadas)."""
+    params = dict(engine="google_flights", departure_id=origen, arrival_id=destino, type=1, outbound_date=ida,
+                  return_date=vuelta, stops=1 if directos else 0, adults=personas, sort_by=2, currency="EUR",
+                  hl="es", gl="es")
+    if max_min:
+        params["max_duration"] = max_min
+    idas = _serpapi_vuelos(_serpapi_pedir("search.json", clave, **params), max_min)
+    if not idas:
+        return [], 1
+    v_ida, v_vuelta, gastadas = idas[0], None, 1
+    precio = v_ida["price"]             # total de ida y vuelta
+    if max_min and v_ida.get("departure_token"):
+        vueltas = _serpapi_vuelos(_serpapi_pedir("search.json", clave, **params,
+                                                 departure_token=v_ida["departure_token"]), max_min)
+        gastadas = 2
+        if not vueltas:
+            return [], gastadas
+        v_vuelta = vueltas[0]
+        precio = max(precio, v_vuelta["price"])
+    # Google da el total del grupo. Por si SerpApi lo diera ya por persona: si al dividir sale
+    # mucho menos que el precio para una sola persona, es que no había que dividir.
+    por_persona = precio / personas
+    if personas > 1 and por_persona < 0.75 * referencia:
+        por_persona = precio
+    tramos = v_ida.get("flights") or []
+    aerolineas = list(dict.fromkeys(f["airline"] for v in (v_ida, v_vuelta) if v
+                                    for f in v.get("flights") or [] if f.get("airline")))
+    sale = ((tramos[0].get("departure_airport") or {}).get("time") or "") if tramos else ""
+    return [tarifa("google", "iv", ida, por_persona, aerolinea=", ".join(aerolineas) or None,
+                   escalas=max(len(tramos) - 1, 0) if tramos else None, hora=sale[11:16] or None,
+                   enlace=google_url_ida_vuelta(origen, destino, ida, vuelta, personas), fecha_vuelta=vuelta,
+                   duracion_min=v_ida.get("total_duration"),
+                   duracion_vuelta_min=v_vuelta.get("total_duration") if v_vuelta else None)], gastadas
 
 
 # ---------------------------------------------------------------- Ryanair

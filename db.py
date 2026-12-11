@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS revisiones(
   n_tarifas INTEGER DEFAULT 0,
   errores TEXT,
   tipo TEXT,                          -- completa (todas las fechas) | rapida (solo las más baratas) | cortada
-  firma TEXT                          -- qué se buscaba: los precios solo se heredan entre búsquedas iguales
+  firma TEXT,                         -- qué se buscaba: los precios solo se heredan entre búsquedas iguales
+  serpapi INTEGER                     -- búsquedas gastadas en SerpApi (la reserva de Google)
 );
 CREATE TABLE IF NOT EXISTS tarifas(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -99,7 +100,7 @@ def conectar(ruta: Path | None = None) -> sqlite3.Connection:
 MIGRACIONES = {
     "alertas": [("max_horas", "REAL"), ("personas", "INTEGER NOT NULL DEFAULT 1"),
                 ("chat_id", "TEXT"), ("quien", "TEXT")],
-    "revisiones": [("tipo", "TEXT"), ("firma", "TEXT")],
+    "revisiones": [("tipo", "TEXT"), ("firma", "TEXT"), ("serpapi", "INTEGER")],
     "tarifas": [("duracion_min", "INTEGER"), ("duracion_vuelta_min", "INTEGER"), ("visto", "TEXT")],
 }
 

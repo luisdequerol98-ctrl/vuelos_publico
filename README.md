@@ -103,8 +103,9 @@ certificados de Windows gracias a `truststore`; sin eso, GitHub falla con
 | Fuente | Qué aporta | Coste |
 |---|---|---|
 | Google Flights | Casi todas las aerolíneas y agencias, solo ida por día + ida y vuelta en las 12 mejores combinaciones | Gratis, sin clave |
-| Ryanair | Precio más barato de cada día (Google Flights no muestra Ryanair) | Gratis, sin clave |
-| Wizz Air | Precio más barato de cada día (Google Flights tampoco muestra Wizz Air). Cobra en la moneda del aeropuerto de salida: se pasa a euros con el cambio del BCE del día | Gratis, sin clave |
+| Ryanair | Precio más barato de cada día (Google Flights también la muestra ya en algunas rutas, pero esta consulta no falla) | Gratis, sin clave |
+| Wizz Air | Precio más barato de cada día (igual que Ryanair). Cobra en la moneda del aeropuerto de salida: se pasa a euros con el cambio del BCE del día | Gratis, sin clave |
+| SerpApi (opcional) | Los precios de Google Flights cuando Google no contesta | 250 búsquedas gratis al mes |
 | Aviasales (opcional) | Precios vistos por otros usuarios en las últimas 48 h | Token gratuito de travelpayouts.com |
 
 Duraciones: Google Flights y Ryanair dan horas reales (con zonas horarias). Wizz Air no
@@ -124,6 +125,13 @@ data»). Para no saturarlo:
 - Si Google rechaza 8 seguidas, espera 3-5 minutos y sigue; si vuelve a pasar, lo deja para la
   próxima revisión.
 - Solo se avisa por Telegram de precios vistos en esa misma revisión, nunca de los heredados.
+
+**SerpApi, la reserva** (opcional; clave en Ajustes, 250 búsquedas gratis al mes): solo se usa si
+Google corta la revisión o deja más del 10 % de las fechas sin precio, como mucho una vez cada
+20 h por alerta. Una búsqueda da el precio de todos los días de salida para tu duración exacta
+(para 1 persona, sin límite de horas: son precios orientativos). Si el más barato baja de tu
+objetivo, se comprueba con todas las personas antes de avisarte; con límite de horas se
+comprueba siempre. En total, de 1 a 3 búsquedas cada vez.
 
 En cada revisión completa se mira tu rango **± 5 días** y tu duración **± 2 días**, para poder
 proponer alternativas. Cada combinación se queda con lo más barato entre dos billetes

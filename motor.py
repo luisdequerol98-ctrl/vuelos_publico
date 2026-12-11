@@ -32,6 +32,7 @@ MEMORIA = timedelta(hours=24)   # antigüedad máxima de un precio heredado
 RAPIDA_FECHAS = 8     # fechas más baratas de cada tramo
 RAPIDA_HUECOS = 8     # fechas sin precio reciente (al azar) que se vuelven a probar
 RAPIDA_RT = 8         # combinaciones que se comprueban como billete de ida y vuelta
+SEPARACION_SERPAPI = timedelta(hours=20)   # la reserva, como mucho una vez al día por alerta (250 al mes gratis)
 FRANJAS = [("Madrugada", 0, 6), ("Mañana", 6, 12), ("Tarde", 12, 18), ("Noche", 18, 24)]
 DIAS_SEMANA = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 
@@ -419,6 +420,47 @@ def _consultar_google(tareas: list[tuple]) -> tuple[dict, list, bool]:
     return hechas, [t[0] for t in pendientes], False
 
 
+def toca_reserva(a: dict) -> bool:
+    desde = (datetime.now() - SEPARACION_SERPAPI).isoformat(timespec="seconds")
+    return not db.q("SELECT 1 FROM revisiones WHERE alerta_id=? AND serpapi>0 AND inicio>=?", (a["id"], desde))
+
+
+def reserva_serpapi(a: dict, clave: str) -> tuple[list[dict], list[dict], int]:
+    """Google no ha contestado lo suficiente: se pide a SerpApi el calendario de tu duración exacta
+    y, si hace falta, se comprueba el viaje más barato.
+
+    Devuelve (tarifas comprobadas, tarifas orientativas, búsquedas gastadas). Las orientativas son
+    para 1 persona: se enseñan, pero no se avisa de ellas.
+    """
+    desde = max(date.today() + timedelta(days=1), _d(a["fecha_desde"]))
+    hasta = _d(a["fecha_hasta"]) - timedelta(days=a["dias"])
+    if hasta < desde:
+        return [], [], 0
+    directos, personas, limite = bool(a["solo_directos"]), personas_de(a), max_minutos(a)
+    gastadas = 1
+    precios = fuentes.serpapi_calendario(clave, a["origen"], a["destino"], desde, hasta, a["dias"], directos)
+    precios = [p for p in precios if p[1] <= a["fecha_hasta"]]
+    if not precios:
+        return [], [], gastadas
+    comprobadas = []
+    sin_horas = bool(limite and not directos)   # el calendario no filtra por horas: hay que comprobarlo
+    ida, vuelta, precio = min(precios, key=lambda p: p[2])
+    if sin_horas or precio <= a["precio_objetivo"]:
+        try:
+            comprobadas, n = fuentes.serpapi_ida_vuelta(clave, a["origen"], a["destino"], ida, vuelta, precio,
+                                                        directos, limite, personas)
+            gastadas += n
+            precios = [p for p in precios if p[:2] != (ida, vuelta)]   # ya se sabe lo que cuesta de verdad
+        except Exception as e:
+            log.info("SerpApi no comprobó el viaje: %s", str(e)[:150])
+            gastadas += 1
+    orientativas = [] if sin_horas else [
+        fuentes.tarifa("google", "iv", i, p, escalas=0 if directos else None, fecha_vuelta=v,
+                       enlace=fuentes.google_url_ida_vuelta(a["origen"], a["destino"], i, v, personas))
+        for i, v, p in precios]
+    return comprobadas, orientativas, gastadas
+
+
 def revisar_alerta(a: dict, motivo: str) -> int | None:
     if caducada(a):
         db.ex("UPDATE alertas SET activa=0 WHERE id=?", (a["id"],))
@@ -521,10 +563,6 @@ def revisar_alerta(a: dict, motivo: str) -> int | None:
         hechas_rt, sin_rt, cortada = _consultar_google(tareas_rt)
         hechas.update(hechas_rt)
         sin_respuesta += sin_rt
-    tarifas += [t for lista in hechas.values() for t in lista]
-    frescas = list(tarifas)
-    tarifas += heredadas()
-    ESTADO["paso"] = ESTADO["total"]
 
     # Un billete de ida y vuelta sin respuesta no deja un hueco: queda la suma de los dos sueltos.
     sin_precio = [k for k in sin_respuesta if k not in memoria and k[0] != "iv"]
@@ -540,6 +578,28 @@ def revisar_alerta(a: dict, motivo: str) -> int | None:
         errores.append(" ".join(partes))
     incompleta = cortada or len(sin_precio) > 0.1 * max(1, n_consultas)
 
+    # La reserva: solo si Google ha dejado la revisión coja
+    orientativas, n_serpapi = [], 0
+    clave_serpapi = db.ajuste("serpapi_key", "")
+    if incompleta and clave_serpapi and toca_reserva(a):
+        _paso(f"{o} → {dst}: SerpApi (reserva de Google)")
+        try:
+            comprobadas, orientativas, n_serpapi = reserva_serpapi(a, clave_serpapi)
+            for t in comprobadas:
+                hechas[_clave_google(t)] = [t]
+            orientativas = [t for t in orientativas if not hechas.get(_clave_google(t))]
+            n_precios = len(comprobadas) + len(orientativas)
+            errores.append(f"SerpApi, la reserva, ha dado precio para {n_precios} viajes." if n_precios
+                           else "SerpApi, la reserva, tampoco ha encontrado vuelos.")
+        except Exception as e:
+            log.info("SerpApi no contestó: %s", str(e)[:150])
+            errores.append(f"SerpApi, la reserva, no ha funcionado: {str(e)[:100]}.")
+
+    tarifas += [t for lista in hechas.values() for t in lista]
+    frescas = list(tarifas)          # vistas ahora y comprobadas: son las que pueden dar un aviso
+    tarifas += orientativas + heredadas()
+    ESTADO["paso"] = ESTADO["total"]
+
     db.exmany("INSERT INTO tarifas(revision_id, fuente, tramo, fecha, fecha_vuelta, precio, "
               "aerolinea, escalas, hora, enlace, duracion_min, duracion_vuelta_min, visto) "
               "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -550,10 +610,10 @@ def revisar_alerta(a: dict, motivo: str) -> int | None:
     res = analizar(a, al, tarifas)
     m = res["mejor"]
     db.ex("UPDATE revisiones SET fin=?, mejor_precio=?, mejor_json=?, por_fuente_json=?, "
-          "n_tarifas=?, errores=?, tipo=? WHERE id=?",
+          "n_tarifas=?, errores=?, tipo=?, serpapi=? WHERE id=?",
           (ahora_iso(), m["precio"] if m else None, json.dumps(m, ensure_ascii=False) if m else None,
            json.dumps(res["por_fuente"]), len(tarifas), "\n".join(errores) or None,
-           "cortada" if cortada else "completa" if completa else "rapida", rev_id))
+           "cortada" if cortada else "completa" if completa else "rapida", n_serpapi, rev_id))
     log.info("Revisión %s de la alerta %s: %s tarifas, mejor %s, errores: %s",
              rev_id, a["id"], len(tarifas), m["precio"] if m else None, errores or "ninguno")
 

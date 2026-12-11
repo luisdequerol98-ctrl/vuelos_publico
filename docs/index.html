@@ -150,6 +150,19 @@
       </fieldset>
 
       <fieldset>
+        <legend>SerpApi: la reserva de Google Flights (opcional)</legend>
+        <p class="ayuda">Cuando Google rechaza demasiadas consultas, los precios se piden a SerpApi. Es gratis hasta 250 búsquedas al mes y se gastan como mucho 3 al día por alerta.</p>
+        <ol class="pasos">
+          <li>Crea una cuenta gratuita en <a href="https://serpapi.com/users/sign_up" target="_blank" rel="noopener">serpapi.com</a> y confirma el correo.</li>
+          <li>Copia tu clave en <a href="https://serpapi.com/manage-api-key" target="_blank" rel="noopener">serpapi.com/manage-api-key</a>.</li>
+          <li>Pégala aquí y pulsa <b>Guardar</b>.</li>
+        </ol>
+        <label>Clave de SerpApi
+          <input name="serpapi_key" type="password" autocomplete="off">
+        </label>
+      </fieldset>
+
+      <fieldset>
         <legend>Aviasales (opcional)</legend>
         <p class="ayuda">Añade una tercera fuente. Token gratuito al registrarte en travelpayouts.com y unirte al programa de Aviasales.</p>
         <label>Token de Travelpayouts
@@ -176,7 +189,7 @@
           </label>
         </div>
         <p class="ayuda solo-local">Cada medianoche se sortean las horas al azar dentro de ese horario. Si el ordenador está apagado o suspendido a esa hora, la revisión se pierde. Si sueles apagarlo por la noche, acota el horario.</p>
-        <p class="ayuda solo-nube">En GitHub cada día se eligen al azar las horas entre 8 huecos repartidos por el día (máximo 8 revisiones). GitHub suele arrancar con unos minutos de retraso, lo que añade más azar.</p>
+        <p class="ayuda solo-nube">En GitHub cada día se eligen al azar las horas entre 8 huecos repartidos por el día (máximo 8 revisiones). GitHub arranca con retraso, a veces de muchas horas.</p>
         <button class="boton boton-secundario solo-local" type="button" id="btn-resortear">Volver a sortear las de hoy</button>
       </fieldset>
 

@@ -74,6 +74,7 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           AVIASALES_TOKEN: ${{ secrets.AVIASALES_TOKEN }}
+          SERPAPI_KEY: ${{ secrets.SERPAPI_KEY }}
           CLAVE_DATOS: ${{ secrets.CLAVE_DATOS }}
         run: python nube.py revisar
       - name: Guardar la base de datos

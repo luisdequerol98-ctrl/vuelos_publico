@@ -34,6 +34,7 @@ from flask import Flask, jsonify, request, send_from_directory
 
 import avisos
 import db
+import fuentes
 import informe
 import motor
 import nube
@@ -200,6 +201,7 @@ def ver_ajustes():
     conf = remoto.config()
     datos = {"telegram_token": _mascara(tg) if tg else "", "telegram_chat_id": db.ajuste("telegram_chat_id", ""),
              "aviasales_token": _mascara(av) if av else "",
+             "serpapi_key": _mascara(db.ajuste("serpapi_key", "")),
              **{k: db.ajuste(k) for k in db.AJUSTES_POR_DEFECTO},
              "github": {"conectado": bool(conf), "repo": conf["repo"] if conf else ""},
              "compartir": remoto.compartir()}
@@ -211,8 +213,14 @@ def ver_ajustes():
 @app.post("/api/ajustes")
 def guardar_ajustes():
     d = request.get_json(force=True) or {}
-    secretos_cambian = False
-    for clave in ("telegram_token", "aviasales_token"):
+    secretos_cambian, serpapi = False, None
+    nueva = str(d.get("serpapi_key", "")).strip()
+    if nueva and "…" not in nueva and "•" not in nueva and nueva != db.ajuste("serpapi_key", ""):
+        try:
+            serpapi = fuentes.serpapi_cuenta(nueva)   # gratis: no gasta búsquedas
+        except Exception as e:
+            return error(f"SerpApi: {e}. No se ha guardado nada; revisa la clave y vuelve a probar.")
+    for clave in ("telegram_token", "aviasales_token", "serpapi_key"):
         valor = str(d.get(clave, "")).strip()
         if valor and "…" not in valor and "•" not in valor and valor != db.ajuste(clave, ""):
             db.guardar_ajuste(clave, valor)
@@ -239,7 +247,7 @@ def guardar_ajustes():
                                          f"{n} revisiones al día [skip actions]")
         except Exception as e:
             return error(f"Guardado en este PC, pero no en GitHub: {e}")
-        return jsonify({"ok": True})
+        return jsonify({"ok": True, "serpapi": serpapi})
 
     if not (1 <= n <= 24 and 0 <= h0 < h1 <= 24 and 0 <= sep <= 600):
         return error("Planificación no válida: 1–24 revisiones, horas entre 0 y 24 y separación de 0 a 600 min.")
@@ -249,7 +257,7 @@ def guardar_ajustes():
         db.guardar_ajuste(k, str(v))
     if cambia_plan:
         planificador.planificar(date.today(), forzar=True)
-    return jsonify({"ok": True})
+    return jsonify({"ok": True, "serpapi": serpapi})
 
 
 @app.post("/api/ajustes/detectar-chat")

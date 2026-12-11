@@ -594,7 +594,7 @@ function htmlCifras(d) {
 function descTramo(t, duraciones) {
   const partes = [];
   if (t.aerolinea) partes.push(esc(t.aerolinea));
-  partes.push(t.escalas ? `${t.escalas} escala${t.escalas > 1 ? "s" : ""}` : "directo");
+  if (t.escalas != null) partes.push(escalasTxt(t));
   if (duraciones) partes.push(duraciones);
   return partes.join(" · ");
 }
@@ -650,7 +650,7 @@ function htmlAlternativas(u) {
   return `<section class="tarjeta"><h2>Cómo pagar menos</h2><p class="sub">Alternativas encontradas en la última revisión.${base}</p><ul class="alternativas">${items}</ul></section>`;
 }
 
-const escalasTxt = (t) => (t.escalas ? `${t.escalas} escala${t.escalas > 1 ? "s" : ""}` : "directo");
+const escalasTxt = (t) => (t.escalas == null ? "escalas sin confirmar" : t.escalas ? `${t.escalas} escala${t.escalas > 1 ? "s" : ""}` : "directo");
 
 // «Ryanair + Wizz Air» (dos billetes) o «Iberia vía Google Flights (un billete)».
 function quienVuelo(v) {
@@ -1171,6 +1171,7 @@ async function abrirAjustes() {
   fa.github_token.value = "";
   fa.telegram_token.value = ""; fa.telegram_token.placeholder = a.telegram_token || "123456789:AA…";
   fa.aviasales_token.value = ""; fa.aviasales_token.placeholder = a.aviasales_token || "opcional";
+  fa.serpapi_key.value = ""; fa.serpapi_key.placeholder = a.serpapi_key || "opcional";
   fa.telegram_chat_id.value = a.telegram_chat_id || "";
   ["revisiones_dia", "hora_inicio", "hora_fin", "separacion_min"].forEach((k) => { fa[k].value = a[k]; });
   msgAjustes("");
@@ -1180,17 +1181,22 @@ async function abrirAjustes() {
 async function guardarAjustes() {
   const datos = {
     telegram_token: fa.telegram_token.value.trim(), aviasales_token: fa.aviasales_token.value.trim(),
+    serpapi_key: fa.serpapi_key.value.trim(),
     telegram_chat_id: fa.telegram_chat_id.value.trim(),
     revisiones_dia: fa.revisiones_dia.value, hora_inicio: fa.hora_inicio.value, hora_fin: fa.hora_fin.value,
     separacion_min: fa.separacion_min.value,
   };
-  await api("/api/ajustes", { method: "POST", body: JSON.stringify(datos) });
+  return api("/api/ajustes", { method: "POST", body: JSON.stringify(datos) });
 }
 
 document.addEventListener("click", (e) => { if (e.target.closest("[data-abrir-ajustes]")) abrirAjustes(); });
 $("#btn-ajustes").addEventListener("click", abrirAjustes);
 $("#btn-guardar-ajustes").addEventListener("click", async () => {
-  try { await guardarAjustes(); msgAjustes("Guardado."); refrescarEstado(); } catch (ex) { msgAjustes(ex.message, true); }
+  try {
+    const r = await guardarAjustes();
+    msgAjustes(r.serpapi ? `Guardado. SerpApi funciona: te quedan ${r.serpapi.quedan} búsquedas este mes.` : "Guardado.");
+    refrescarEstado();
+  } catch (ex) { msgAjustes(ex.message, true); }
 });
 $("#btn-detectar").addEventListener("click", async () => {
   try {

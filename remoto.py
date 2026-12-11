@@ -116,7 +116,7 @@ def _base_local_sin_secretos() -> bytes | None:
 def subir_secretos(gh: GitHub, llave: str | None = None) -> list[str]:
     subidos = []
     for nombre, clave_ajuste in (("TELEGRAM_TOKEN", "telegram_token"), ("TELEGRAM_CHAT_ID", "telegram_chat_id"),
-                                 ("AVIASALES_TOKEN", "aviasales_token")):
+                                 ("AVIASALES_TOKEN", "aviasales_token"), ("SERPAPI_KEY", "serpapi_key")):
         valor = db.ajuste(clave_ajuste, "")
         if valor:
             gh.guardar_secreto(nombre, valor)
